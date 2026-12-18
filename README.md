@@ -4,6 +4,8 @@ A native Windows x64 app that turns a Google Nest Hub into an extended desktop o
 
 ![HubDesk desktop app with an example device](docs/desktop.png)
 
+[Download HubDesk.exe for Windows x64](https://github.com/Arminmoh07/HubDesk/releases/latest/download/HubDesk.exe) · [Release notes](https://github.com/Arminmoh07/HubDesk/releases/latest)
+
 ## Use the app
 
 1. Close older HubDesk versions and run **HubDesk.exe**. Allow access to your private network if Windows asks. Keep the PC and Nest Hub on the same trusted LAN.
@@ -65,3 +67,4 @@ python session-test.py stop
 The signed [Virtual Display Driver 26.12.3](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.3) x64 ZIP is verified before staging. The INF, DLL and catalog are unchanged. HubDesk generates the settings XML for one 1024 × 600 or 1280 × 800 display at 60 Hz. The installer uses a dedicated directory under Program Files and device instance `ROOT\HUBDESKDISPLAY\0000`.
 
 The native JPEG encoder comes from [libjpeg-turbo 3.2.2](https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.2.2). This software is based in part on the work of the Independent JPEG Group. See [third-party notices](vendor/Notices.txt) and About HubDesk. These licenses apply to the included dependencies.
+
