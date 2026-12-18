@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+<PropertyGroup>
+<TargetFramework>net8.0-windows</TargetFramework>
+<OutputType>WinExe</OutputType>
+<UseWPF>true</UseWPF>
+<UseWindowsForms>true</UseWindowsForms>
+<ImplicitUsings>enable</ImplicitUsings>
+<AllowUnsafeBlocks>true</AllowUnsafeBlocks><Nullable>enable</Nullable>
+<ApplicationIcon>HubDesk.ico</ApplicationIcon>
+<RuntimeIdentifier>win-x64</RuntimeIdentifier>
+<RuntimeFrameworkVersion>8.0.34</RuntimeFrameworkVersion>
+<SelfContained>true</SelfContained>
+<PublishSingleFile>true</PublishSingleFile>
+<IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+<EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+<DebugType>none</DebugType>
+<IsTransformWebConfigDisabled>true</IsTransformWebConfigDisabled>
+<Version>4.0.0</Version>
+</PropertyGroup>
+<ItemGroup>
+<EmbeddedResource Include="receiver.html;vendor/driver.zip;vendor/Notices.txt" />
+<Content Include="vendor/turbojpeg.dll" Link="turbojpeg.dll" CopyToOutputDirectory="PreserveNewest" />
+</ItemGroup>
+<ItemGroup>
+  <PackageReference Include="Vortice.Direct3D11" Version="3.9.0" />
+</ItemGroup>
+</Project>
+

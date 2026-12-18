@@ -1,0 +1,11 @@
+bin/
+obj/
+.vs/
+.vscode/
+*.user
+*.suo
+__pycache__/
+*.pyc
+.env
+*.pfx
+*.pem

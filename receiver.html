@@ -1,0 +1,65 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HubDesk receiver</title>
+<style>
+*{margin:0;touch-action:none;user-select:none;-webkit-user-select:none}
+body{background:#080e15;color:#a3ffe2;font:24px Segoe UI,sans-serif;display:grid;place-items:center;height:100vh;overflow:hidden}
+canvas{position:absolute;width:100%;height:100%;object-fit:contain;visibility:hidden;-webkit-user-drag:none}
+</style></head><body><div id="note">HubDesk · Ready to cast</div><canvas id="screen" width="0" height="0"></canvas>
+<script>
+const img=document.getElementById('screen'),note=document.getElementById('note'),ids=new Map();
+let socket,enabled=false;
+const surface=img.getContext('2d',{alpha:false,desynchronized:true});
+async function render(ws,blob){
+ let pic,url;
+ try{
+  if(window.createImageBitmap)pic=await createImageBitmap(blob);
+  else{
+   pic=new Image();url=URL.createObjectURL(blob);
+   await new Promise((ok,fail)=>{pic.onload=ok;pic.onerror=fail;pic.src=url});
+  }
+  if(ws!==socket||ws.readyState!==1)return;
+  if(img.width!==pic.width||img.height!==pic.height){img.width=pic.width;img.height=pic.height}
+  surface.drawImage(pic,0,0);img.style.visibility='visible';note.textContent='';send('ack');
+ }finally{if(pic&&pic.close)pic.close();if(url)URL.revokeObjectURL(url)}
+}
+function send(data){if(socket && socket.readyState===1)socket.send(data)}
+function connect(key){
+ if(socket && socket.readyState<2)return;
+ if(!/^[A-F0-9]{64}$/.test(key))return;
+ const ws=socket=new WebSocket('ws://'+location.host+'/feed');
+ note.textContent='Connecting…';
+ ws.onopen=()=>send(key);
+ let pipeline=Promise.resolve();
+ ws.onmessage=e=>{
+   if(typeof e.data==='string'){enabled=JSON.parse(e.data).touch;send('ready');return}
+   pipeline=pipeline.then(()=>render(ws,e.data)).catch(()=>ws.close());
+ };
+ ws.onclose=()=>{if(ws===socket){enabled=false;ids.clear();img.style.visibility='hidden';img.width=0;note.textContent='Sharing ended · Reconnect from Windows'}};
+}
+function point(e,kind){
+ e.preventDefault();
+ if(!enabled||!img.width)return;
+ const ratio=Math.min(innerWidth/img.width,innerHeight/img.height);
+ const w=ratio*img.width,h=ratio*img.height;
+ let x=(e.clientX-(innerWidth-w)/2)/w,y=(e.clientY-(innerHeight-h)/2)/h;
+ if(kind==='down'){
+  if(x<0||x>1||y<0||y>1||ids.size>=10||ids.has(e.pointerId))return;
+  let id=1;while([...ids.values()].includes(id))id++;
+  ids.set(e.pointerId,id);img.setPointerCapture(e.pointerId);
+ }
+ const id=ids.get(e.pointerId);if(!id)return;
+ x=Math.min(1,Math.max(0,x));y=Math.min(1,Math.max(0,y));
+ send(JSON.stringify({kind,id,x,y}));
+ if(kind==='up'||kind==='cancel')ids.delete(e.pointerId);
+}
+for(const kind of ['down','move','up','cancel'])img.addEventListener('pointer'+kind,e=>point(e,kind));
+img.onlostpointercapture=e=>{if(ids.has(e.pointerId))point(e,'cancel')};
+window.oncontextmenu=e=>e.preventDefault();
+window.onblur=()=>{ids.clear();send('clear')};
+window.onpagehide=()=>{if(socket)socket.close()};
+const key=location.hash.slice(1);
+if(/^[A-F0-9]{64}$/.test(key)){
+ try{history.replaceState(null,'',location.pathname)}catch{}
+ connect(key);
+}
+</script></body></html>
