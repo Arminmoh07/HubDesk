@@ -7,7 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Diagnostics;
 
-record Settings(bool Touch,int Fps,int Width,bool Extend=true);
+record Settings(bool Touch,int Fps,int Width,bool Extend=true,int Height=600,bool Hardware=true);
 record InputEvent(string kind,int id,double x,double y);
 record ConnectionCheck(bool Connected,string Message);
 class Session(string id,Rectangle bounds,Settings opt){
@@ -15,6 +15,7 @@ class Session(string id,Rectangle bounds,Settings opt){
     public readonly Rectangle Bounds=bounds;
     public readonly Settings Opt=opt;
     public volatile int Frames,Events,AckMs,Quality=74;
+    public volatile int Played=-1;
     public long Bytes;
     public string Method="Starting";
 }
@@ -45,7 +46,7 @@ sealed class Connection(Hub hub, Settings opt, Action<string> progress) {
             timeout.CancelAfter(5000);
             return (await check.Availability(timeout.Token)) switch {
                 "APP_AVAILABLE"=>new(true,"Cast connected. DashCast is available."),
-                "APP_UNAVAILABLE"=>new(false,"The Hub reports that DashCast is unavailable."),
+                "APP_UNAVAILABLE"=>new(false,"The display reports that DashCast is unavailable."),
                 _=>new(true,"Cast connected. DashCast availability is unknown.")
             };
         }catch(Exception e){return new(false,CastLink.Explain(stage,e));}
@@ -95,9 +96,14 @@ sealed class Connection(Hub hub, Settings opt, Action<string> progress) {
             await sourceReady.Task.WaitAsync(ct);timeout.CancelAfter(6000);
             var s=Live!;
             var fingers=new Fingers(s.Bounds);
-            await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new {touch=s.Opt.Touch})),WebSocketMessageType.Text,true,ct);
-            if(await Read()!="ready")throw new IOException("The Hub could not start the viewer.");
-            using var pump=new StreamPump(s,ws,timeout);
+            var (width,height)=Video.Size(s);
+            var allow=opt.Hardware;
+            await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new {touch=s.Opt.Touch,allow,width,height})),WebSocketMessageType.Text,true,ct);
+            var hello=await Read();
+            bool video=hello=="avc"&&allow;
+            if(!video&&hello!="ready")throw new IOException("The display could not start the viewer.");
+            timeout.CancelAfter(18000);
+            using var pump=new StreamPump(s,ws,timeout,video);
             var writer=Task.Factory.StartNew(pump.Run,CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
             try{
                 while(!ct.IsCancellationRequested){
@@ -107,7 +113,10 @@ sealed class Connection(Hub hub, Settings opt, Action<string> progress) {
                     if(msg=="ack"){
                         pump.Ack();timeout.CancelAfter(6000);fingers.Hold();
                         firstFrame.TrySetResult();
-                    }else if(msg=="clear")fingers.Clear();
+                    }else if(msg.StartsWith("fps:")&&int.TryParse(msg[4..],out var rate)&&rate is >=0 and <=240){
+                        s.Played=rate;Console.WriteLine(s.Method+" decoded FPS "+rate);
+                    }else if(msg=="unsupported")throw new IOException("Video playback failed. Turn off GPU video and reconnect.");
+                    else if(msg=="clear")fingers.Clear();
                     else if(opt.Touch){
                         var e=JsonSerializer.Deserialize<InputEvent>(msg)!;
                         fingers.Apply(e.kind,e.id,e.x,e.y);s.Events++;
@@ -117,7 +126,7 @@ sealed class Connection(Hub hub, Settings opt, Action<string> progress) {
                 timeout.Cancel();fingers.Clear();await writer;
             }
         }catch(Exception ex){
-            if(!stop.IsCancellationRequested)failure=new IOException(firstFrame.Task.IsCompleted?"The Hub disconnected.":"The Hub did not start video. "+ex.Message,ex);
+            if(!stop.IsCancellationRequested)failure=ex.Message.StartsWith("Video playback")?ex:new IOException(firstFrame.Task.IsCompleted?"The display disconnected.":"The display did not start video. "+ex.Message,ex);
         }finally{
             if(failure==null)finished.TrySetResult();else finished.TrySetException(failure);
         }
@@ -136,15 +145,16 @@ sealed class Connection(Hub hub, Settings opt, Action<string> progress) {
         try{
             progress("Connecting to "+hub.Name+"…");
             if(opt.Touch)Fingers.Init();
-            bool max=hub.Model.Contains("Max",StringComparison.OrdinalIgnoreCase);
+            bool max=opt.Height==800;
             if(opt.Extend){
                 var state=DisplayDriver.State();
-                if(state=="available"){
+                if(state=="available"||state=="installed"&&DisplayDriver.NeedsModes()){
+                    if(state=="installed"&&Displays.Owned()?.Active!=false)throw new IOException("Disconnect the old virtual display before the one-time mode upgrade.");
                     progress("Approve the one-time Windows display driver installation.");
                     var verified=await Check(hub,ct);
                     ct.ThrowIfCancellationRequested();
                     if(!verified.Connected)throw new IOException(verified.Message);
-                    await DisplayDriver.Install(max);
+                    await DisplayDriver.Install(max,state=="installed");
                     manage=true;
                 }else if(state!="installed")throw new Exception("A different or incomplete virtual driver is present. Check Windows Display settings or select Mirror.");
             }
@@ -168,17 +178,17 @@ sealed class Connection(Hub hub, Settings opt, Action<string> progress) {
                 catch(Exception e)when(!ct.IsCancellationRequested){throw new IOException(CastLink.Explain(cast.Stage,e));}
             }
             maintenance=ObserveCast(cast,ct);
-            progress("Waiting for the Hub…");
+            progress("Waiting for the display…");
             using(var wait=CancellationTokenSource.CreateLinkedTokenSource(ct)){
                 wait.CancelAfter(25000);
                 try{await viewerReady.Task.WaitAsync(wait.Token);}
-                catch(OperationCanceledException)when(!ct.IsCancellationRequested){throw new IOException("The Hub could not reach the viewer. Allow HubDesk on private networks in Windows Firewall.");}
+                catch(OperationCanceledException)when(!ct.IsCancellationRequested){throw new IOException("The display could not reach the viewer. Allow HubDesk on private networks in Windows Firewall.");}
             }
             Output source;
             if(opt.Extend){
                 progress("Extending your desktop…");
                 manage=true;
-                source=await Displays.Attach(max,ct);
+                source=await Displays.Attach(new Preset("",opt.Width,opt.Height),ct);
             }else source=Displays.List().Single(d=>d.Primary&&d.Active);
             ct.ThrowIfCancellationRequested();
             Live=new Session(source.Name,source.Bounds,opt);
@@ -212,4 +222,3 @@ sealed class Connection(Hub hub, Settings opt, Action<string> progress) {
     readonly TaskCompletionSource viewerReady=new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly TaskCompletionSource sourceReady=new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
-

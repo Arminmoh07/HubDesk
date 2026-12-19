@@ -65,18 +65,18 @@ sealed class CastLink(Hub hub) : IDisposable {
         }
         return (ns,JsonSerializer.Deserialize<JsonElement>(text.Length==0?"{}":text));
     }
-    Task Join(string dest,CancellationToken ct)=>Send(dest,Connection,new {type="CONNECT",origin=new {},userAgent="HubDesk/4.0"},ct);
+    Task Join(string dest,CancellationToken ct)=>Send(dest,Connection,new {type="CONNECT",origin=new {},userAgent="HubDesk/5.1"},ct);
     public string Stage {get; private set;}="TCP";
     public static string Explain(string stage,Exception e){
         if(stage=="TCP"){
             return e switch {
-                OperationCanceledException or SocketException{SocketErrorCode:SocketError.TimedOut} => "TCP 8009 timed out. Restart the Hub and retry. If another device also hangs, check your home network.",
-                SocketException{SocketErrorCode:SocketError.ConnectionRefused} => "The Hub refused TCP 8009. Wait for Cast to finish starting, then retry.",
+                OperationCanceledException or SocketException{SocketErrorCode:SocketError.TimedOut} => "TCP 8009 timed out. Restart the display and retry. If another device also hangs, check your home network.",
+                SocketException{SocketErrorCode:SocketError.ConnectionRefused} => "The display refused TCP 8009. Wait for Cast to finish starting, then retry.",
                 SocketException{SocketErrorCode:SocketError.AccessDenied} => "Windows denied the connection. Check app permissions on the private network.",
                 _ => "TCP connection failed. "+e.Message
             };
         }
-        return stage+" failed. "+(e is OperationCanceledException?"The Hub timed out.":e.Message);
+        return stage+" failed. "+(e is OperationCanceledException?"The display timed out.":e.Message);
     }
     public async Task Open(CancellationToken ct,Action<string>? progress=null){
         await client.ConnectAsync(hub.Address,hub.Port,ct);
@@ -93,7 +93,7 @@ sealed class CastLink(Hub hub) : IDisposable {
             var (ns,msg)=await Read(ct);
             string? type=Field(msg,"type");
             if(ns==Heartbeat&&type=="PING")await Send(Root,Heartbeat,new{type="PONG"},ct);
-            if(ns==Connection&&type=="CLOSE"&&session==null)throw new IOException("The Hub closed its Cast connection.");
+            if(ns==Connection&&type=="CLOSE"&&session==null)throw new IOException("The display closed its Cast connection.");
             if(ns==Receiver)return msg;
         }
     }
@@ -111,7 +111,7 @@ sealed class CastLink(Hub hub) : IDisposable {
         while(true){
             var msg=await Receive(ct);
             var kind=Field(msg,"type");
-            if(kind is "LAUNCH_ERROR" or "INVALID_REQUEST")throw new IOException("The Hub declined to launch the receiver. Check its internet connection and retry.");
+            if(kind is "LAUNCH_ERROR" or "INVALID_REQUEST")throw new IOException("The display declined to launch the receiver. Check its internet connection and retry.");
             if(kind!="RECEIVER_STATUS"||!msg.TryGetProperty("status",out var status)||!status.TryGetProperty("applications",out var apps))continue;
             foreach(var app in apps.EnumerateArray()){
                 if(Field(app,"appId")!=id||Field(app,"transportId") is not string dest||Field(app,"sessionId") is not string sid)continue;
@@ -148,4 +148,3 @@ sealed class CastLink(Hub hub) : IDisposable {
     }
     public void Dispose(){tls?.Dispose();client.Dispose();}
 }
-

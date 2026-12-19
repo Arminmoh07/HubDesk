@@ -74,10 +74,47 @@ static class DisplayDriver {
         root.Element("global")!.Remove();
         root.Descendants("fallback_width").Single().Value=max?"1280":"1024";
         root.Descendants("fallback_height").Single().Value=max?"800":"600";
-        root.Element("resolutions")!.ReplaceNodes(new XElement("resolution", new XElement("width",max?1280:1024),
-            new XElement("height",max?800:600),new XElement("refresh_rate",60)));
+        AddModes(root);
         using var file=File.Open(Path.Combine(path,"vdd_settings.xml"),FileMode.CreateNew,FileAccess.Write);
         doc.Save(file);
+    }
+    static void AddModes(XElement root){
+        var modes=root.Element("resolutions")!;
+        foreach(var p in Preset.All.Skip(1)){
+            if(!modes.Elements("resolution").Any(r=>(int?)r.Element("width")==p.W&&(int?)r.Element("height")==p.H))
+                modes.Add(new XElement("resolution",new XElement("width",p.W),new XElement("height",p.H),new XElement("refresh_rate",60)));
+        }
+    }
+    static string Config(){
+        using var cfg=Registry.LocalMachine.OpenSubKey(Options);
+        var dir=cfg?.GetValue(Marker) as string;
+        if(!Owned(dir)||State()!="installed"||File.GetAttributes(dir!).HasFlag(FileAttributes.ReparsePoint))throw new IOException("Unknown adapter configuration.");
+        return Path.Combine(dir!,"vdd_settings.xml");
+    }
+    public static bool NeedsModes(){
+        var root=XDocument.Load(Config()).Root!;
+        var count=root.Descendants("resolution").Count();
+        AddModes(root);
+        return count!=root.Descendants("resolution").Count();
+    }
+    static void Restart(){
+        using var proc=Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"pnputil.exe"),"/restart-device "+Instance){UseShellExecute=false,CreateNoWindow=true})!;
+        proc.WaitForExit();
+        if(proc.ExitCode!=0)throw new IOException("Windows could not restart the virtual adapter.");
+    }
+    static int Upgrade(){
+        if(!NeedsModes())return 0;
+        if(Displays.Owned()?.Active!=false)throw new IOException("Disconnect the virtual screen before upgrading.");
+        var file=Config();
+        var doc=XDocument.Load(file);
+        AddModes(doc.Root!);
+        var suffix=Guid.NewGuid().ToString("N");
+        string tmp=file+"."+suffix,backup=tmp+".bak";
+        doc.Save(tmp);
+        File.Replace(tmp,file,backup);
+        try{Restart();}
+        catch{File.Replace(backup,file,null);Restart();throw;}
+        return 0;
     }
     static void ClearSettings(string path){
         if(!Owned(path))return;
@@ -96,6 +133,7 @@ static class DisplayDriver {
     }
     public static int Change(string op){
         if(!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))return 5;
+        if(op=="upgrade")return Upgrade();
         var dev=new Device{size=Marshal.SizeOf<Device>()};
         var list=SetupDiCreateDeviceInfoList(in Display,0);
         Check(list!=-1);
@@ -138,8 +176,8 @@ static class DisplayDriver {
         }finally{SetupDiDestroyDeviceInfoList(list);}
     }
 
-    public static async Task Install(bool max){
-        using var process=Process.Start(new ProcessStartInfo(Environment.ProcessPath!,max?"--display max":"--display install"){
+    public static async Task Install(bool max,bool upgrade=false){
+        using var process=Process.Start(new ProcessStartInfo(Environment.ProcessPath!,upgrade?"--display upgrade":max?"--display max":"--display install"){
             UseShellExecute=true,Verb="runas",WorkingDirectory=Environment.SystemDirectory,WindowStyle=ProcessWindowStyle.Hidden
         })!;
         await process.WaitForExitAsync();

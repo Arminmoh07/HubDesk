@@ -15,14 +15,13 @@
 <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
 <DebugType>none</DebugType>
 <IsTransformWebConfigDisabled>true</IsTransformWebConfigDisabled>
-<Version>4.0.0</Version>
+<Version>5.1.0</Version>
 </PropertyGroup>
 <ItemGroup>
-<EmbeddedResource Include="receiver.html;vendor/driver.zip;vendor/Notices.txt" />
+<EmbeddedResource Include="receiver.html;vendor/ffmpeg.exe;vendor/driver.zip;vendor/Notices.txt" />
 <Content Include="vendor/turbojpeg.dll" Link="turbojpeg.dll" CopyToOutputDirectory="PreserveNewest" />
 </ItemGroup>
 <ItemGroup>
   <PackageReference Include="Vortice.Direct3D11" Version="3.9.0" />
 </ItemGroup>
 </Project>
-

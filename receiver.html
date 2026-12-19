@@ -3,8 +3,8 @@
 <style>
 *{margin:0;touch-action:none;user-select:none;-webkit-user-select:none}
 body{background:#080e15;color:#a3ffe2;font:24px Segoe UI,sans-serif;display:grid;place-items:center;height:100vh;overflow:hidden}
-canvas{position:absolute;width:100%;height:100%;object-fit:contain;visibility:hidden;-webkit-user-drag:none}
-</style></head><body><div id="note">HubDesk · Ready to cast</div><canvas id="screen" width="0" height="0"></canvas>
+video{position:absolute;width:100%;height:100%;object-fit:contain;pointer-events:none}canvas{z-index:1;position:absolute;width:100%;height:100%;object-fit:contain;visibility:hidden;-webkit-user-drag:none}
+</style></head><body><div id="note">HubDesk · Ready to cast</div><video muted autoplay playsinline id="movie"></video><canvas id="screen" width="0" height="0"></canvas>
 <script>
 const img=document.getElementById('screen'),note=document.getElementById('note'),ids=new Map();
 let socket,enabled=false;
@@ -29,12 +29,61 @@ function connect(key){
  const ws=socket=new WebSocket('ws://'+location.host+'/feed');
  note.textContent='Connecting…';
  ws.onopen=()=>send(key);
- let pipeline=Promise.resolve();
+ let pipeline=Promise.resolve(),avc=false,source,sb,queue=[],seq=0,movie=document.getElementById('movie');
+ let appending=false,frames=0,stamp=performance.now();
+ function fail(){if(avc){avc=false;send('unsupported')}}
+ function append(){
+   if(!sb||sb.updating||!queue.length)return;
+   try{appending=true;sb.appendBuffer(queue.shift())}catch(e){fail()}
+ }
+ function video(c){
+   const level=c.width>1920?'34':c.width>1280?'2a':'29';
+   const type='video/mp4; codecs="avc1.6400'+level+'"';
+   if(!c.allow||!window.MediaSource||!MediaSource.isTypeSupported(type))return false;
+   source=new MediaSource();avc=true;
+   movie.onerror=fail;
+   movie.onplaying=()=>{img.style.visibility='visible';note.textContent=''};
+   movie.addEventListener('timeupdate',()=>{
+     if(!avc||!movie.getVideoPlaybackQuality)return;
+     const q=movie.getVideoPlaybackQuality(),now=performance.now(),count=q.totalVideoFrames-q.droppedVideoFrames;
+     if(now-stamp>1000){send('fps:'+Math.round((count-frames)*1000/(now-stamp)));frames=count;stamp=now}
+   });
+   source.addEventListener('sourceopen',()=>{
+     if(!avc)return;
+     try{
+       sb=source.addSourceBuffer(type);
+       sb.onerror=fail;
+       sb.onupdateend=()=>{
+         if(!avc)return;
+         try{
+           if(appending){send('ack');appending=false}
+           if(sb.buffered.length){
+             const end=sb.buffered.end(sb.buffered.length-1),lag=end-movie.currentTime;
+             if(lag>.45)movie.currentTime=end-.09;
+             movie.playbackRate=lag>.19?1.05:1;
+             if(movie.currentTime-sb.buffered.start(0)>9){sb.remove(0,movie.currentTime-4);return}
+           }
+           append();
+         }catch(e){fail()}
+       };
+       append();
+     }catch(e){fail()}
+   });
+   movie.muted=true;movie.src=URL.createObjectURL(source);movie.play().catch(()=>fail());
+   return true;
+ }
  ws.onmessage=e=>{
-   if(typeof e.data==='string'){enabled=JSON.parse(e.data).touch;send('ready');return}
-   pipeline=pipeline.then(()=>render(ws,e.data)).catch(()=>ws.close());
+   if(e.data==='jpeg'){avc=false;movie.removeAttribute('src');movie.load();return}
+   if(typeof e.data==='string'){
+     const c=JSON.parse(e.data);enabled=c.touch;
+     if(c.allow){img.width=c.width;img.height=c.height}
+     try{if(video(c)){ws.binaryType='arraybuffer';send('avc');return}}catch(e){avc=false}
+     send('ready');return
+   }
+   if(avc){queue.push(e.data);append();if(++seq===90&&movie.currentTime===0)fail();return}
+   pipeline=pipeline.then(()=>render(ws,e.data instanceof Blob?e.data:new Blob([e.data],{type:'image/jpeg'}))).catch(()=>ws.close());
  };
- ws.onclose=()=>{if(ws===socket){enabled=false;ids.clear();img.style.visibility='hidden';img.width=0;note.textContent='Sharing ended · Reconnect from Windows'}};
+ ws.onclose=()=>{if(ws===socket){if(avc){avc=false;movie.removeAttribute('src');movie.load()}enabled=false;ids.clear();img.style.visibility='hidden';img.width=0;note.textContent='Sharing ended · Reconnect from Windows'}};
 }
 function point(e,kind){
  e.preventDefault();

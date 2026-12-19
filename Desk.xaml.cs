@@ -41,12 +41,18 @@ public partial class Desk:Window {
                 if(rate==30)Medium.IsChecked=true;
             }
         }catch{}
+        Resolution.ItemsSource=Preset.All; Resolution.SelectedIndex=0;
         Describe();Controls();
     }
     void Save(Hub hub,Settings opt){
         try{
             using var prefs=Registry.CurrentUser.CreateSubKey(Prefs);
-            prefs.SetValue("Rate",opt.Fps);prefs.SetValue("Hub",hub.Key);
+            prefs.SetValue("Hub",hub.Key);
+            using var device=prefs.CreateSubKey(hub.Key);
+            device.SetValue("Rate",opt.Fps);
+            device.SetValue("Preset",Resolution.SelectedIndex);
+            device.SetValue("Hardware",opt.Hardware?1:0);
+            device.SetValue("Mirror",opt.Extend?0:1);
             prefs.SetValue("Mirror",opt.Extend?0:1);
         }catch{}
     }
@@ -66,12 +72,24 @@ public partial class Desk:Window {
     }
     void Describe(){
         bool extend=Extend.IsChecked==true;
-        ModeHelp.Text=extend?"Adds a screen for this session and removes it when you disconnect.":"Shows your main Windows display on the Hub without adding a screen.";
-        var max=Selected?.Model.Contains("Max",StringComparison.OrdinalIgnoreCase)==true;
-        Profile.Text=Selected==null?"Automatic resolution":Selected.Model+"   ·   "+(max?"1280 × 800":"1024 × 600");
+        ModeHelp.Text=extend?"Adds a desktop for this session only.":"Fits your main screen inside the selected resolution.";
+        var preset=Current();
+        Profile.Text=$"{preset.W} × {preset.H}"+(preset.W>1920?"  ·  Experimental":"");
     }
+    Preset Current()=>Resolution.SelectedItem is Preset p&&p.W>0?p:Preset.Auto(Selected?.Model??"");
+    void ResolutionChanged(object sender,SelectionChangedEventArgs e){Describe();}
     void ModeChanged(object sender,RoutedEventArgs e)=>Describe();
     void SelectedHub(object sender,SelectionChangedEventArgs e){
+        if(Selected is Hub hub){
+            Touch.IsChecked=false;
+            using var device=Registry.CurrentUser.OpenSubKey(Prefs+@"\"+hub.Key);
+            Resolution.SelectedIndex=device?.GetValue("Preset") is int i&&i>=0&&i<Preset.All.Length?i:0;
+            Hardware.IsChecked=device?.GetValue("Hardware") is not 0;
+            if(device?.GetValue("Mirror") is 1)Mirror.IsChecked=true;else Extend.IsChecked=true;
+            if(device?.GetValue("Rate") is 15)Low.IsChecked=true;
+            else if(device?.GetValue("Rate") is 30)Medium.IsChecked=true;
+            else Fast.IsChecked=true;
+        }
         Describe();Controls();
         if(!working&&Selected!=null)Status("Ready","Ready to connect to "+Selected.Name+".");
     }
@@ -80,7 +98,7 @@ public partial class Desk:Window {
         var key=Selected?.Key??lastDevice;
         Devices.ItemsSource=null;
         Empty.Visibility=Visibility.Visible;Empty.Text="Looking on your network…";
-        Status("Scanning","Searching for nearby Nest Hubs…");
+        Status("Scanning","Searching for nearby Cast displays…");
         try{
             var hubs=await Task.Run(()=>Discovery.Find(Connection.Addresses(),CancellationToken.None));
             Devices.ItemsSource=hubs;
@@ -90,7 +108,7 @@ public partial class Desk:Window {
                 Status("Ready",DisplayDriver.State()=="available"&&Extend.IsChecked==true?
                     "Windows will ask once to install the bundled display driver.":"Ready to connect to "+Selected!.Name+".");
             }else{
-                Empty.Text="No Nest Hubs found.";
+                Empty.Text="No Cast displays found.";
                 Status("No devices","Check that both devices are on the same home network and rescan.");
             }
         }catch(Exception e){Empty.Text="Discovery unavailable.";Status("Offline",e.Message,true);}
@@ -114,7 +132,7 @@ public partial class Desk:Window {
         if(connection!=null){Stop();return;}
         if(working||Selected is not Hub hub)return;
         var opt=new Settings(Touch.IsChecked==true,Fast.IsChecked==true?60:Medium.IsChecked==true?30:15,
-            hub.Model.Contains("Max",StringComparison.OrdinalIgnoreCase)?1280:1024,Extend.IsChecked==true);
+            Current().W,Extend.IsChecked==true,Current().H,Hardware.IsChecked==true);
         Save(hub,opt);
         var progress=new Progress<string>(s=>{
             if(connection==null)return;
@@ -132,6 +150,7 @@ public partial class Desk:Window {
             await Task.Run(connection.Run);
             Status("Ready","Disconnected. Ready to connect again.");
         }catch(Exception ex){
+            if(ex.Message.StartsWith("Video playback"))Hardware.IsChecked=false;
             Status("Check connection",ex.GetBaseException() is System.ComponentModel.Win32Exception{NativeErrorCode:1223}?
                 "Driver installation canceled. Retry or choose Mirror main.":ex.Message,true);
         }finally{
@@ -145,26 +164,28 @@ public partial class Desk:Window {
         var bytes=Interlocked.Read(ref session.Bytes);
         int frames=session.Frames;
         var seconds=Math.Max(.01,interval.Elapsed.TotalSeconds);
-        Stats.Text=$"{session.Method}   ·   {session.Bounds.Width} × {session.Bounds.Height}   ·   {(frames-lastFrames)/seconds:F0} FPS   ·   {session.AckMs} ms return   ·   {(bytes-lastBytes)*8e-6/seconds:F1} Mbps   ·   {session.Events} inputs";
+        var (w,h)=Video.Size(session);
+        var rate=session.Played>=0?session.Played+" decoded":$"{(frames-lastFrames)/seconds:F0} ack";
+        Stats.Text=$"{session.Method}   ·   {w} × {h}   ·   {rate} FPS   ·   {session.AckMs} ms return   ·   {(bytes-lastBytes)*8e-6/seconds:F1} Mbps   ·   {session.Events} inputs";
         lastFrames=frames;lastBytes=bytes;interval.Restart();
     }
     void About(object sender,RoutedEventArgs e){
         using var input=new StreamReader(typeof(Desk).Assembly.GetManifestResourceStream("HubDesk.vendor.Notices.txt")!);
         var text=new System.Windows.Controls.TextBox{
-            Text="HubDesk 4.0 for Windows x64\n\nThe Hub loads a local viewer through DashCast. Use a trusted network. The stream and touch data are unencrypted. Exit HubDesk normally so Windows can detach the virtual screen.\n\n"+input.ReadToEnd(),
+            Text="HubDesk 5.1 for Windows x64\n\nThe display loads a local viewer through DashCast. Use a trusted network. The stream and touch data are unencrypted. Exit HubDesk normally so Windows can detach the virtual screen.\n\n"+input.ReadToEnd(),
             TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=System.Windows.Controls.ScrollBarVisibility.Auto,
             Background=Background,Foreground=Foreground,IsReadOnly=true,Padding=new Thickness(18)};
         new Window{Title="HubDesk  •  About and licenses",Owner=this,Width=620,Height=480,WindowStartupLocation=WindowStartupLocation.CenterOwner,Content=text}.ShowDialog();
     }
 #if DEBUG
     public void Preview(string file){
-        Devices.ItemsSource=new[]{new Hub("preview","Office display","Google Nest Hub",System.Net.IPAddress.Parse("192.0.2.1"),System.Net.IPAddress.Loopback)};
+        Devices.ItemsSource=new[]{new Hub("preview","Living room TV","Chromecast",System.Net.IPAddress.Parse("192.0.2.1"),System.Net.IPAddress.Loopback),new Hub("preview2","Kitchen display","Google Nest Hub",System.Net.IPAddress.Parse("192.0.2.2"),System.Net.IPAddress.Loopback)};
         Empty.Visibility=Visibility.Collapsed;Devices.SelectedIndex=0;
         var root=(FrameworkElement)Content;
-        root.Measure(new System.Windows.Size(838,606));root.Arrange(new Rect(0,0,838,606));root.UpdateLayout();
-        var img=new RenderTargetBitmap(838,606,96,96,System.Windows.Media.PixelFormats.Pbgra32);
+        root.Measure(new System.Windows.Size(874,681));root.Arrange(new Rect(0,0,874,681));root.UpdateLayout();
+        var img=new RenderTargetBitmap(874,681,96,96,System.Windows.Media.PixelFormats.Pbgra32);
         var bg=new System.Windows.Media.DrawingVisual();
-        using(var dv=bg.RenderOpen()){dv.DrawRectangle(Background,null,new Rect(0,0,838,606));}
+        using(var dv=bg.RenderOpen()){dv.DrawRectangle(Background,null,new Rect(0,0,874,681));}
         img.Render(bg);
         img.Render(root);
         using var stream=File.Create(file);

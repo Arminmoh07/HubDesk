@@ -91,7 +91,7 @@ static class Displays {
         int N(string field)=>key?.GetValue(field) is int n ? n:0;
         return new(N("X"),N("Y"),N("Width"),N("Height"));
     }
-    static void Enable(Output d,Rectangle saved,bool max){
+    static void Enable(Output d,Rectangle saved,Preset preset){
         Guard(d);
         var modes=new List<Mode>();
         for(int i=0;i<2048;i++){
@@ -100,12 +100,14 @@ static class Displays {
             if(mode.Bits==32&&mode.Width>0&&mode.Height>0)modes.Add(mode);
         }
         if(modes.Count==0)throw new Exception("No video modes were reported by the HubDesk driver.");
-        var best=modes.OrderBy(m=>Math.Abs(m.Width-(max?1280:1024))+Math.Abs(m.Height-(max?800:600)))
-            .ThenBy(m=>Math.Abs(m.Frequency-60)).First();
+        var best=modes.Where(m=>m.Width==preset.W&&m.Height==preset.H)
+            .OrderBy(m=>Math.Abs(m.Frequency-60)).FirstOrDefault();
+        if(best.Width==0)throw new IOException("Requested mode unavailable. Restart Windows after the driver upgrade or try a different preset.");
         var pos=Place(saved,best.Width,best.Height,List().Where(o=>o.Active).Select(o=>o.Bounds).ToArray());
         Topology.Extend(d,pos);
     }
-    public static async Task<Output> Attach(bool max,CancellationToken ct,Rectangle? restore=null){
+    public static async Task<Output> Attach(Preset preset,CancellationToken ct,Rectangle? restore=null){
+        if(Owned() is {Active:true} existing && (existing.Bounds.Width!=preset.W||existing.Bounds.Height!=preset.H))await Detach();
         var watch=Stopwatch.StartNew();
         bool requested=false;
         while(watch.ElapsedMilliseconds<12000){
@@ -116,10 +118,11 @@ static class Displays {
                 if(d.Active&&d.Bounds.Width>0&&Screen.AllScreens.Any(s=>s.DeviceName==d.Name&&s.Bounds==d.Bounds)){
                     if(List().Any(s=>s.Active&&!s.Owned&&s.Bounds.IntersectsWith(d.Bounds)))
                         throw new Exception("The virtual screen is duplicated. Choose Extend in Windows Display settings.");
+                    if(d.Bounds.Size!=new Size(preset.W,preset.H))throw new IOException("Windows selected a different resolution. Retry or choose another preset.");
                     return d;
                 }
                 if(!d.Active&&!requested&&watch.ElapsedMilliseconds>=400){
-                    Enable(d,restore??Recall(),max);
+                    Enable(d,restore??Recall(),preset);
                     requested=true;
                 }
             }

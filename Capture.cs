@@ -38,11 +38,12 @@ sealed class Capture : IDisposable {
     readonly Rectangle b;
     readonly byte[] data;
     GCHandle pin;
-    public Capture(Rectangle bounds,int limit) {
+    public Capture(Rectangle bounds,int limit,int height,bool exact=false) {
         b=bounds;
-        double scale=Math.Min(1,Math.Min((double)limit/b.Width,800d/b.Height));
+        double scale=Math.Min(1,Math.Min((double)limit/b.Width,(double)height/b.Height));
         w=Math.Max(1,(int)Math.Round(b.Width*scale));
         h=Math.Max(1,(int)Math.Round(b.Height*scale));
+        if(exact){w=limit;h=height;}
         try {
             desktop=GetDC(0);
             dc=CreateCompatibleDC(desktop);
@@ -56,7 +57,7 @@ sealed class Capture : IDisposable {
             try{gpu=DesktopCopy.Open(b,w,h);}catch(Exception e){Console.WriteLine("Using GDI. "+e.Message);}
         }catch{Dispose();throw;}
     }
-    public ReadOnlyMemory<byte> Frame(int quality) {
+    void Draw(){
         if(gpu!=null){
             try{gpu.Read(pixels);}catch(Exception e){gpu.Dispose();gpu=null;Console.WriteLine("Using GDI. "+e.Message);}
         }
@@ -65,6 +66,13 @@ sealed class Capture : IDisposable {
         var p=Cursor.Position;
         if(b.Contains(p))DrawIconEx(dc,(p.X-b.X)*w/b.Width,(p.Y-b.Y)*h/b.Height,Cursors.Arrow.Handle,24,24,0,0,3);
         GdiFlush();
+    }
+    public unsafe void Write(Stream stream){
+        Draw();
+        stream.Write(new ReadOnlySpan<byte>((void*)pixels,w*h*4));
+    }
+    public ReadOnlyMemory<byte> Frame(int quality){
+        Draw();
         var output=pin.AddrOfPinnedObject();
         uint size=(uint)data.Length;
         // TJPF_BGRX, TJSAMP_420, TJFLAG_NOREALLOC | TJFLAG_FASTDCT
@@ -83,11 +91,8 @@ sealed class Capture : IDisposable {
     }
 }
 
-sealed class StreamPump(Session s,WebSocket ws,CancellationTokenSource lifetime) : IDisposable {
-    [DllImport("kernel32.dll")] static extern SafeWaitHandle CreateWaitableTimerExW(nint attrs,nint name,uint flags,uint access);
-    [DllImport("kernel32.dll")] static extern bool SetWaitableTimer(SafeWaitHandle timer,ref long due,int period,nint func,nint arg,bool resume);
-    [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(SafeWaitHandle handle,uint ms);
-    readonly SemaphoreSlim slots=new(2,2);
+sealed class StreamPump(Session s,WebSocket ws,CancellationTokenSource lifetime,bool hardware) : IDisposable {
+    readonly SemaphoreSlim slots=new(hardware?6:2,6);
     readonly ConcurrentQueue<long> sent=new();
     readonly Stopwatch time=Stopwatch.StartNew();
     public void Ack(){
@@ -100,27 +105,35 @@ sealed class StreamPump(Session s,WebSocket ws,CancellationTokenSource lifetime)
     public void Run(){
         var ct=lifetime.Token;
         try{
-            using var timer=CreateWaitableTimerExW(0,0,2,0x1F0003);
-            using var capture=new Capture(s.Bounds,s.Opt.Width);
-            long period=Stopwatch.Frequency/s.Opt.Fps,next=0;
+            if(hardware){
+                using var video=Video.Open(s,ct);
+                if(video!=null){
+                    var frame=video.First;
+                    while(!ct.IsCancellationRequested){
+                        slots.Wait(ct);
+                        sent.Enqueue(time.ElapsedTicks);
+                        ws.SendAsync(frame.AsMemory(),WebSocketMessageType.Binary,true,ct).AsTask().GetAwaiter().GetResult();
+                        Interlocked.Add(ref s.Bytes,frame.Length);
+                        frame=video.Fragment(ct).GetAwaiter().GetResult();
+                    }
+                    return;
+                }
+                ws.SendAsync(System.Text.Encoding.UTF8.GetBytes("jpeg").AsMemory(),WebSocketMessageType.Text,true,ct).AsTask().GetAwaiter().GetResult();
+            }
+            using var timer=new Pacer(s.Opt.Fps);
+            using var capture=new Capture(s.Bounds,s.Opt.Width,s.Opt.Height);
             while(!ct.IsCancellationRequested){
                 slots.Wait(ct);
-                var remaining=next-time.ElapsedTicks;
-                if(remaining>0){
-                    long due=-Math.Max(1,remaining*10000000/Stopwatch.Frequency);
-                    if(!timer.IsInvalid&&SetWaitableTimer(timer,ref due,0,0,0,false))WaitForSingleObject(timer,100);
-                    else Thread.Sleep(TimeSpan.FromTicks(-due));
-                }
+                timer.Wait();
                 ct.ThrowIfCancellationRequested();
                 long now=time.ElapsedTicks;
-                next=Math.Max(next+period,now+period*9/10);
                 if(s.Frames>0 && s.Frames%12==0){
                     if(s.AckMs>Math.Max(35,1800/s.Opt.Fps))s.Quality=Math.Max(46,s.Quality-5);
                     else if(s.AckMs<Math.Max(23,1200/s.Opt.Fps))s.Quality=Math.Min(82,s.Quality+2);
                 }
                 if(!Screen.AllScreens.Any(d=>d.DeviceName==s.Id && d.Bounds==s.Bounds))break;
                 var frame=capture.Frame(s.Quality);
-                s.Method=capture.Method;
+                s.Method=capture.Method+" / JPEG";
                 sent.Enqueue(now);
                 ws.SendAsync(frame,WebSocketMessageType.Binary,true,ct).AsTask().GetAwaiter().GetResult();
                 Interlocked.Add(ref s.Bytes,frame.Length);
@@ -128,4 +141,23 @@ sealed class StreamPump(Session s,WebSocket ws,CancellationTokenSource lifetime)
         }finally{lifetime.Cancel();}
     }
     public void Dispose()=>slots.Dispose();
+}
+sealed class Pacer(int fps):IDisposable{
+    [DllImport("kernel32.dll")] static extern SafeWaitHandle CreateWaitableTimerExW(nint attrs,nint name,uint flags,uint access);
+    [DllImport("kernel32.dll")] static extern bool SetWaitableTimer(SafeWaitHandle timer,ref long due,int period,nint func,nint arg,bool resume);
+    [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(SafeWaitHandle handle,uint ms);
+    readonly SafeWaitHandle timer=CreateWaitableTimerExW(0,0,2,0x1F0003);
+    readonly Stopwatch time=Stopwatch.StartNew();
+    readonly long period=Stopwatch.Frequency/fps;
+    long next;
+    public void Wait(){
+        long remaining=next-time.ElapsedTicks;
+        if(remaining>0){
+            long due=-Math.Max(1,remaining*10000000/Stopwatch.Frequency);
+            if(!timer.IsInvalid&&SetWaitableTimer(timer,ref due,0,0,0,false))WaitForSingleObject(timer,100);
+            else Thread.Sleep(TimeSpan.FromTicks(-due));
+        }
+        next=Math.Max(next+period,time.ElapsedTicks+period/2);
+    }
+    public void Dispose()=>timer.Dispose();
 }

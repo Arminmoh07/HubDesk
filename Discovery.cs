@@ -10,6 +10,11 @@ record Hub(string Key,string Name,string Model,IPAddress Address,IPAddress Local
     public override string ToString()=>Name+" ("+Model+")";
 }
 static class Discovery {
+    public static bool IsDisplay(string model,string flags){
+        if(model.Contains("group",StringComparison.OrdinalIgnoreCase))return false;
+        if(ulong.TryParse(flags,out var capabilities)&&capabilities!=0)return (capabilities&1)!=0;
+        return System.Text.RegularExpressions.Regex.IsMatch(model,@"nest hub|home hub|chromecast(?! audio)|television|\btv\b|projector|smart display|google tv streamer",System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    }
     static readonly IPAddress Group=IPAddress.Parse("224.0.0.251");
     static readonly byte[] Query=[0,0,0,0,0,1,0,0,0,0,0,0,11,.."_googlecast"u8,4,.."_tcp"u8,5,.."local"u8,0,0,12,0,1];
     public static bool Private(IPAddress addr){
@@ -60,9 +65,10 @@ static class Discovery {
                         p+=count;
                     }
                     string model=fields.GetValueOrDefault("md","").Trim();
-                    if(!System.Text.RegularExpressions.Regex.IsMatch(model,@"^(Google )?(Home Hub|Nest Hub)( Max| \(2nd [Gg]en\))?$",System.Text.RegularExpressions.RegexOptions.IgnoreCase))continue;
+                    if(!IsDisplay(model,fields.GetValueOrDefault("ca","")))continue;
+                    if(model.Length==0)model="Cast display";
                     var label=new string(fields.GetValueOrDefault("fn","").Where(c=>!char.IsControl(c)&&char.GetUnicodeCategory(c)!=System.Globalization.UnicodeCategory.Format).Take(80).ToArray()).Trim();
-                    var key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fields.GetValueOrDefault("id",name)+"|"+remote)))[..24];
+                    var key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fields.GetValueOrDefault("id",name))))[..24];
                     match=new Hub(key,string.IsNullOrEmpty(label)?model:label,model,remote,local);
                 }
                 p=end;

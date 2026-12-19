@@ -42,7 +42,7 @@ def receive():
     return fields[2],fields[3],fields[4],json.loads(fields[6])
 import sys
 mode=sys.argv[1] if len(sys.argv)>1 else "cancel"
-assert mode in ("extend","mirror","cancel","stop")
+assert mode in ("extend","mirror","cancel","stop","video")
 ctx=context()
 with socket.socket() as server:
     server.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
@@ -64,7 +64,13 @@ with socket.socket() as server:
             assert b'HubDesk receiver' in urllib.request.urlopen(base+'/receiver').read()
             try: urllib.request.urlopen(base+'/');raise AssertionError()
             except urllib.error.HTTPError as e:assert e.code==404
-            if mode!='cancel':
+            if mode=='video':
+                with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
+                    chrome=os.path.join(os.environ['PROGRAMFILES'],'Google','Chrome','Application','chrome.exe')
+                    browser=subprocess.Popen([chrome,'--headless=new','--no-first-run','--disable-background-networking','--disable-extensions','--user-data-dir='+profile,payload['url']],creationflags=subprocess.CREATE_NO_WINDOW,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                    try:time.sleep(10)
+                    finally:browser.terminate();browser.wait()
+            elif mode!='cancel':
                 ws=websocket.create_connection(base.replace('http:','ws:')+'/feed',timeout=18)
                 ws.send(token);assert not json.loads(ws.recv())['touch']
                 ws.send('ready')
@@ -85,3 +91,4 @@ with socket.socket() as server:
         assert proc.returncode==0 and 'Session cleanup verified' in log
         if mode in ('extend','stop'):assert 'owned=True' in log
         if mode=='cancel':assert 'Selected' not in log
+        if mode=='video':assert '1920x1080 owned=True' in log and 'decoded FPS' in log
